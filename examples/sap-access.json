@@ -1,0 +1,53 @@
+{
+  "schema_version": "1",
+  "mailbox": "app.services@umusic.com",
+  "message_id": "synthetic-2",
+  "conversation_id": "synthetic-conversation-2",
+  "revision": 1,
+  "generated_at": "2026-11-24T08:49:01+00:00",
+  "received_at": "2026-11-24T08:49:00+00:00",
+  "content_status": "permitted",
+  "subject": "SAP access for a new starter",
+  "sender_label": "Synthetic sender",
+  "attachment_count": 0,
+  "issues": [
+    {
+      "id": "main",
+      "title": "SAP access for a new starter",
+      "summary": "SAP access for a new starter. Synthetic scenario for local review.",
+      "request_type": "Access Request",
+      "disposition": "New",
+      "primary_application": "SAP",
+      "priority": "P3",
+      "urgent": false,
+      "confidence": 0.93,
+      "impact": null,
+      "affected_users": null,
+      "recommendation": "Recommend Catalog Request",
+      "next_step": "Confirm the requested SAP role and the approved access catalog item.",
+      "evidence": [
+        {
+          "field": "request_type",
+          "kind": "explicit",
+          "reason": "Based on the reported intent in this synthetic example.",
+          "confidence": 0.9
+        }
+      ],
+      "missing_facts": [
+        "Required SAP role"
+      ],
+      "clarification_questions": [
+        "Which SAP role does the starter need?"
+      ],
+      "communication": [
+        "Explain the catalog approval step before access is granted."
+      ]
+    }
+  ],
+  "run": {
+    "id": "synthetic-run-2-1",
+    "trigger": "new_email",
+    "agent_version": "synthetic-v1",
+    "configuration_revision": 1
+  }
+}

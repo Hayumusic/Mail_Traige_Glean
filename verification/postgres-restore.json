@@ -1,0 +1,15 @@
+{
+  "status": "pass",
+  "tables": {
+    "current_results": 410,
+    "results": 570,
+    "result_receipts": 570,
+    "settings": 1,
+    "audit": 570,
+    "runs": 570,
+    "work_overrides": 0,
+    "feedback": 80
+  },
+  "orphan_feedback": 0,
+  "tls": true
+}

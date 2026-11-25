@@ -1,0 +1,12 @@
+{
+  "status": "pass",
+  "postgres_tls": "verify-full",
+  "oidc": "signed local fixture",
+  "invalid_nonce_rejected": true,
+  "scoped_domain": true,
+  "logout_revoked": true,
+  "same_revision_submitted": 8,
+  "same_revision_accepted": 1,
+  "same_revision_deduplicated": 7,
+  "event_stream_refreshed": true
+}

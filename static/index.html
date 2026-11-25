@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mail Buddy · App Services</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to workspace</a>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="mark">M</span><div><strong>Mail Buddy</strong><small>App Services</small></div></div>
+    <nav aria-label="Workspace">
+      <div class="primary-nav">
+        <button data-view="work" class="active" aria-current="page">Operations Queue</button>
+        <button data-view="review">Needs Review</button>
+        <button data-view="quality">Feedback &amp; AI Quality</button>
+        <button data-view="dashboard">Executive Dashboard</button>
+      </div>
+      <details id="workspace-tools" class="workspace-tools">
+        <summary>More workspace tools</summary>
+        <div class="secondary-nav">
+          <button data-view="intake">Mail Intake</button>
+          <button data-view="runs">Glean Runs</button>
+          <button data-view="settings">Configuration</button>
+          <button data-view="audit">Audit</button>
+        </div>
+      </details>
+    </nav>
+    <div class="sidebar-bottom"><span class="dot"></span> Phase 1 · Read-only integrations</div>
+  </aside>
+  <main>
+    <header><span id="environment">App Services workspace</span><span id="identity"></span></header>
+    <div id="toast" role="status" hidden></div>
+    <section id="content" aria-label="Current view"><p>Loading Mail Buddy…</p></section>
+  </main>
+</div>
+<dialog id="detail" aria-labelledby="detail-title"><div id="detail-content"></div></dialog>
+</body>
+</html>

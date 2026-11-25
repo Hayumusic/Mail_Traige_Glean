@@ -1,0 +1,52 @@
+{
+  "stores": "postgresql",
+  "unique_results": 400,
+  "linked_feedback": 80,
+  "workers": 20,
+  "unexpected_responses": 0,
+  "seconds": 3.66,
+  "operations": {
+    "ingest": {
+      "requests": 400,
+      "p50_ms": 55.4,
+      "p95_ms": 114.5,
+      "max_ms": 172.1
+    },
+    "retry": {
+      "requests": 80,
+      "p50_ms": 41.2,
+      "p95_ms": 86.8,
+      "max_ms": 115.4
+    },
+    "refresh": {
+      "requests": 80,
+      "p50_ms": 59.3,
+      "p95_ms": 114.3,
+      "max_ms": 138.6
+    },
+    "stale": {
+      "requests": 80,
+      "p50_ms": 59.3,
+      "p95_ms": 115.1,
+      "max_ms": 132.7
+    },
+    "feedback": {
+      "requests": 80,
+      "p50_ms": 64.9,
+      "p95_ms": 127.7,
+      "max_ms": 170.0
+    },
+    "queue": {
+      "requests": 100,
+      "p50_ms": 124.7,
+      "p95_ms": 297.8,
+      "max_ms": 338.1
+    },
+    "dashboard": {
+      "requests": 40,
+      "p50_ms": 115.1,
+      "p95_ms": 305.8,
+      "max_ms": 327.9
+    }
+  }
+}
