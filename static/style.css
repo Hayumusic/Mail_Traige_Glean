@@ -76,3 +76,15 @@ article[id]{scroll-margin-top:80px}
 
 .entry-add label,.entry-delete label{margin-bottom:8px}
 #settings-preview{scroll-margin:16px}
+.review-form{margin-top:16px}
+.saved-field-reviews{margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:8px;background:#f6f9f7}
+.saved-field-reviews summary{margin-top:10px;cursor:pointer;color:var(--accent);font-size:13px}
+.saved-field-reviews h3 .sub{margin-left:6px;font-weight:400}
+.detail-body .saved-review-list{display:grid;gap:8px;list-style:none;margin:8px 0 0;padding:0}
+.saved-review{padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:white;scroll-margin-top:100px}
+.saved-review:focus{outline:2px solid var(--accent);outline-offset:-2px}
+.saved-review-heading{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.saved-review-confirmation{font-size:12px;font-weight:650;color:var(--accent)}
+.saved-review dl{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px;margin:7px 0}
+.saved-review dd{font-size:13px;white-space:pre-wrap}
+.saved-review p{margin:4px 0 0}

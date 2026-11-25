@@ -154,6 +154,72 @@ class Flow(unittest.TestCase):
         self.assertTrue(all(item["kind"]=="Unchanged" for item in roundtrip.json()["applications"]))
         self.assertTrue(all(item["kind"]=="Unchanged" for item in roundtrip.json()["clusters"]))
 
+    def test_application_workbook_routes_all_mapped_shifts(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from configuration_workbook import XLSX
+
+        template = self.client.get("/api/v1/settings/workbook/template?layout=applications")
+        self.assertEqual(template.status_code, 200, template.text[:300] if template.status_code != 200 else "")
+        book = load_workbook(BytesIO(template.content))
+        book["Onshore Application"].append(["Shared App", "Owner", "app@example.test", "APAC SME",
+                                           "apac@example.test", "APAC App SDM", "app-sdm@example.test",
+                                           "UK SME", "uk@example.test"])
+        book["Offshore Application"].append(["SME Only", None, None, "UK SME", "uk@example.test"])
+        book["Offshore Application"].append(["Names Only", None, None, "UK SME"])
+        book["Offshore Application"].append(["Unmapped"])
+        book["Offshore Application"].append(["Scoped DL", "Owner", "access@example.test (Access Requests Only)"])
+        book["Context"].append(["A reference entry"])
+        defaults = book["SDM Defaults"]
+        defaults["C2"] = "apac-default@example.test"
+        defaults["C3"] = "uk-default@example.test; uk@example.test"
+        defaults["C4"] = "us-default@example.test"
+        data = BytesIO()
+        book.save(data)
+        headers = {**self.csrf, "Content-Type": XLSX}
+        preview = self.client.post("/api/v1/settings/workbook/preview?expected_revision=1",
+                                   content=data.getvalue(), headers=headers)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertTrue(preview.json()["context_changed"])
+        self.assertEqual(self.client.put("/api/v1/settings", json=preview.json()["configuration"],
+                                         headers=self.csrf).json()["revision"], 2)
+
+        def deliver_route(application, name, received_at, request_type="Incident"):
+            payload = sample(0)
+            payload.update(message_id=name, conversation_id=name, received_at=received_at)
+            payload["run"].update(id=name, configuration_revision=2)
+            payload["issues"][0].update(primary_application=application, title=name, request_type=request_type)
+            result = self.deliver(payload)
+            self.assertEqual(result.status_code, 200, result.text)
+            return self.find(name)["route"]
+
+        weekday, weekend = "2026-11-23T09:30:00Z", "2026-11-22T21:30:00Z"
+        shared = deliver_route("Shared App", "shared-weekday", weekday)
+        self.assertEqual(shared, deliver_route("Shared App", "shared-weekend", weekend))
+        self.assertEqual(shared["to"], ["app@example.test"])
+        self.assertEqual(shared["cc"], ["apac@example.test", "uk@example.test",
+                                        "app-sdm@example.test", "uk-default@example.test"])
+        self.assertEqual({shift: group["source"] for shift, group in shared["shift_sdms"].items()},
+                         {"APAC": "Application", "UK": "Default"})
+        sme_only = deliver_route("SME Only", "sme-only", weekend)
+        self.assertEqual(sme_only["to"], ["uk@example.test"])
+        self.assertEqual(sme_only["cc"], ["uk-default@example.test"])
+        self.assertEqual(deliver_route("Names Only", "names-only", weekend)["basis"],
+                         "SMEs mapped · email addresses missing")
+        unmapped = deliver_route("Unmapped", "unmapped", weekday)
+        self.assertEqual(unmapped["basis"], "Routing info not mapped")
+        self.assertEqual(unmapped["cc"], [])
+        self.assertEqual(deliver_route("Scoped DL", "scope-incident", weekday)["to"], [])
+        self.assertEqual(deliver_route("Scoped DL", "scope-access", weekend, "Access Request")["to"],
+                         ["access@example.test"])
+        exported = self.client.get("/api/v1/settings/workbook/template?prefill=true")
+        roundtrip = self.client.post("/api/v1/settings/workbook/preview?expected_revision=2",
+                                     content=exported.content, headers=headers)
+        self.assertEqual(roundtrip.status_code, 200, roundtrip.text)
+        self.assertTrue(all(item["kind"] == "Unchanged" for item in roundtrip.json()["applications"]))
+        self.assertFalse(roundtrip.json()["context_changed"])
+        self.assertFalse(roundtrip.json()["sdm_defaults_changed"])
+
     def test_governed_retention_and_export(self):
         from unittest.mock import patch
         from maintenance import sweep

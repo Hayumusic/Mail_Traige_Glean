@@ -4,7 +4,7 @@ const content = document.querySelector("#content");
 const dialog = document.querySelector("#detail");
 const detailContent = document.querySelector("#detail-content");
 let insightExport = false;
-let identity, activeWork, view = "work", query = "", offset = 0, dirty = false, versionChanged = false;
+let identity, activeWork, view = "work", query = "", offset = 0, dirty = false;
 let detailRequest = 0, pageRequest = 0, stream;
 let feedbackQuery = "";
 let settingsSnapshot = null;
@@ -79,12 +79,17 @@ function renderIntake(data) {
 }
 const source = link => link?'<a href="'+escape(link)+'" target="_blank" rel="noopener noreferrer">Open email</a>':"Unavailable";
 function routeSummary(route) {
-  return '<strong>'+show(route.mode,"Human routing review")+'</strong><div><strong>Recommended To:</strong> '+
+  if (route.policy==="application") {
+    return '<strong>'+show(route.basis)+'</strong><div><strong>Recommended To:</strong> '+
+      show(route.to.join("; ")||null,"No confirmed address")+'</div>'+
+      (route.team?'<div class=sub>'+show(route.team)+'</div>':"");
+  }
+  return '<div class=sub>Historical routing</div><strong>'+show(route.mode,"Human routing review")+'</strong><div><strong>Recommended To:</strong> '+
     show(route.recommended_dl,"DL needs confirmation")+'</div><div class=sub>'+show(route.team,"Team needs confirmation")+
     ' · '+show(route.basis)+'</div>';
 }
 
-const routingColumns = [
+const legacyRoutingColumns = [
   ["Application DL","app_dl"],
   ["L2 escalation DL","l2_escalation"],
   ["Routing cluster","cluster"],
@@ -96,9 +101,28 @@ const routingColumns = [
   ["Recommended CC","recommended_cc","None"]
 ];
 
+const shifts = ["APAC","UK","US"];
+const shiftContacts = (route, shift, role="shift_smes") => {
+  const people = route[role]?.[shift];
+  if (!people) return "—";
+  return [people.names.join(", "), people.emails.join("; ") || "Email addresses missing", people.source].filter(Boolean).join(" · ");
+};
+const shiftList = (item, role) => shifts.filter(shift=>item[role]?.[shift])
+  .map(shift=>shift+": "+shiftContacts(item,shift,role)).join("; ");
+const routingColumns = [
+  ["Coverage",route=>route.coverage],
+  ["Application DL",route=>route.application_dls?.join("; ")||route.app_dl],
+  ...shifts.map(shift=>[shift+" SMEs",route=>shiftContacts(route,shift)]),
+  ["SDM routing",route=>shiftList(route,"shift_sdms")||null],
+  ["Recommended CC",route=>route.cc?.join("; ")||route.recommended_cc],
+  ["L2 escalation DL",route=>route.l2_escalation]
+];
+
 function supportRouting(route) {
-  return routeSummary(route)+'<dl class=routing-dls>'+routingColumns.map(([label,key,fallback])=>
-      '<div><dt>'+show(label)+'</dt><dd>'+show(route[key],fallback||"Not configured")+'</dd></div>').join("")+'</dl>';
+  const columns = route.policy==="application"?routingColumns:
+    legacyRoutingColumns.map(([label,key,fallback])=>[label,value=>value[key]??fallback]);
+  return routeSummary(route)+'<dl class=routing-dls>'+columns.map(([label,value])=>
+      '<div><dt>'+show(label)+'</dt><dd>'+show(value(route),"—")+'</dd></div>').join("")+'</dl>';
 }
 function renderQueue(data, needsReview=false) {
   const head = ["Priority","Application","Work Item gist","Work status","Work Item / ticket","Request type",
@@ -116,7 +140,7 @@ function renderQueue(data, needsReview=false) {
     show(i.dependencies.map(d=>d.reference+" · "+d.status+(d.blocking?" (blocking)":"")).join("; ")||"None reported"),
     show(i.confidence===null?null:Math.round(i.confidence*100)+"%"),show(i.human_review_reason,"No flag"),badge(i.validation_status),
     show(i.message_count),show(date(i.saved_at)),show(i.decision_note,"Decision note not supplied"),
-    routeSummary(i.route),...routingColumns.map(([,key,fallback])=>show(i.route[key],fallback||"Not configured")),show(i.next_step)
+    routeSummary(i.route),...routingColumns.map(([,value])=>show(value(i.route),"—")),show(i.next_step)
     ]));
   return title(needsReview?"Needs Review":"Operations Queue",needsReview?
     "Resolve ambiguous applications, ticket matches, and routing recommendations.":"One row per Work Item. Open a Work Item to review its fields. Saved field statuses appear in Feedback & AI Quality.")+
@@ -199,32 +223,36 @@ function renderTemplateSetup(data) {
     '<div class=form-row><button class=btn>Save template headings</button>'+
     '<button type=button class="btn secondary" data-template-defaults>Restore default headings</button></div></form></details></section>';
 }
-const entryFields = {
-  apps: [["team","Owning team",true],["aliases","Aliases (separate with semicolons)"],["folder","Outlook folder"],
-    ["app_dl","Application DL"],["l2_escalation","L2 escalation DL"]],
-  routing_clusters: [["timezone","Time zone (e.g. Europe/London)",true],["team","Weekday team",true],
-    ["weekday_dl","Weekday DL"],["weekend","Weekend team"],["weekend_dl","Weekend DL"],
-    ["on_call","On-call team"],["on_call_dl","On-call DL"]]
-};
+const entryFields = [["team","Assignment group"],["aliases","Aliases (separate with semicolons)"],["folder","Outlook folder"],
+    ["app_dl","Application DL"],["l2_escalation","L2 escalation DL"]];
 function renderEntries(data) {
-  const group = (key,label,plural) =>
-    '<details><summary><strong>'+label+' entries</strong></summary><div class=template-columns>'+
-    '<form class="panel pad entry-add" data-group="'+key+'"><h3>Add '+label.toLowerCase()+'</h3>'+
+  const entries = Object.entries(data.editable_config.apps).sort(([a],[b])=>a.localeCompare(b));
+  return '<section class="panel pad"><h2>Manage entries</h2>'+
+    ["Onshore","Offshore"].map(coverage=>{
+      const rows=entries.filter(([,app])=>app.coverage===coverage);
+      return '<details><summary><strong>'+coverage+' applications</strong> · '+rows.length+'</summary><div class=output-register>'+
+        table(["Application","Assignment group","Application DL",...shifts.map(shift=>shift+" SMEs"),"Application SDMs"], rows.map(([name,app])=>
+          tr([show(name),show(app.team,"—"),show([...app.routing_dls,...app.access_request_dls.map(dl=>dl+" (access requests only)")].join("; ")||app.app_dl,"—"),
+            ...shifts.map(shift=>show(shiftContacts(app,shift))),show(shiftList(app,"shift_sdms")||null,"—")])))+'</div></details>';
+    }).join("")+
+    '<details><summary><strong>Add or delete application</strong></summary><div class=template-columns>'+
+    '<form class="panel pad entry-add"><h3>Add application</h3>'+
     '<label>Name<input name=name required maxlength=120></label>'+
-    entryFields[key].map(([field,caption,required])=>'<label>'+show(caption)+'<input name="'+field+
-      '" maxlength=254 '+(required?"required":"")+'></label>').join("")+
+    '<label>Coverage<select name=coverage required><option>Onshore</option><option>Offshore</option></select></label>'+
+    entryFields.map(([field,caption])=>'<label>'+show(caption)+'<input name="'+field+'" maxlength=254></label>').join("")+
+    shifts.map(shift=>'<fieldset class=template-sheet data-shift="'+shift+'"><legend>'+shift+'</legend>'+
+      [["sme","SME"],["sdm","SDM"]].map(([role,label])=>'<label>'+label+' names<input name="'+shift+'_'+role+'_names" placeholder="Separate with semicolons"></label>'+
+      '<label>'+label+' email addresses<input name="'+shift+'_'+role+'_emails" placeholder="Separate with semicolons"></label>').join("")+
+      '</fieldset>').join("")+
     '<p><button class=btn>Preview addition</button></p></form>'+
-    '<form class="panel pad entry-delete" data-group="'+key+'"><h3>Delete '+label.toLowerCase()+'</h3>'+
-    '<label>'+plural+'<select name=name required><option value="">Select a saved entry</option>'+
-    Object.keys(data.editable_config[key]).sort().map(name=>'<option>'+show(name)+'</option>').join("")+
-    '</select></label><p><button class="btn secondary">Preview deletion</button></p></form></div></details>';
-  return '<section class="panel pad"><h2>Manage entries</h2>'+group("apps","Application","Applications")+
-    group("routing_clusters","Routing cluster","Routing clusters")+'</section>';
+    '<form class="panel pad entry-delete"><h3>Delete application</h3>'+
+    '<label>Application<select name=name required><option value="">Select a saved entry</option>'+
+    entries.map(([name])=>'<option>'+show(name)+'</option>').join("")+
+    '</select></label><p><button class="btn secondary">Preview deletion</button></p></form></div></details></section>';
 }
 function previewEntry(form, values) {
   const config = structuredClone(settingsSnapshot.editable_config);
-  const group = form.dataset.group;
-  const entries = config[group];
+  const entries = config.apps;
   const name = values.name.trim();
   const add = form.matches(".entry-add");
   if (!name) throw new Error("Enter a name.");
@@ -233,9 +261,17 @@ function previewEntry(form, values) {
   }
   if (!add && !Object.hasOwn(entries,name)) throw new Error("Choose a saved entry.");
   if (add) {
-    const entry = Object.fromEntries(entryFields[group].map(([key])=>[key,values[key].trim()||null]));
-    if(group==="apps") entry.aliases=(entry.aliases||"").split(";").map(alias=>alias.trim()).filter(Boolean);
-    else entry.windows=[];
+    const entry = Object.fromEntries(entryFields.map(([key])=>[key,values[key].trim()||null]));
+    const split = value => (value||"").split(/[;,]+/).map(item=>item.trim()).filter(Boolean);
+    entry.aliases=split(entry.aliases);
+    entry.coverage=values.coverage;
+    const mapped = role => Object.fromEntries(shifts.map(shift=>[shift,
+      {names:split(values[shift+"_"+role+"_names"]),emails:split(values[shift+"_"+role+"_emails"])}])
+      .filter(([,group])=>group.names.length||group.emails.length));
+    entry.shift_smes=mapped("sme");
+    entry.shift_sdms=mapped("sdm");
+    entry.routing_dls=entry.app_dl?[entry.app_dl]:[];
+    config.routing_mode="application";
     Object.defineProperty(entries,name,{value:entry,enumerable:true,configurable:true,writable:true});
   } else delete entries[name];
   config.expected_revision = settingsSnapshot.revision;
@@ -243,8 +279,8 @@ function previewEntry(form, values) {
     key=>entries[name][key]!==null && (!Array.isArray(entries[name][key])||entries[name][key].length)):[]};
   document.querySelector("#settings-upload").settingsDraft = config;
   const preview = document.querySelector("#settings-preview");
-  preview.innerHTML = renderSettingsPreview({configuration:config, applications:group==="apps"?[change]:[],
-    clusters:group==="routing_clusters"?[change]:[], migrates_routing:settingsSnapshot.value.routing_clusters==null});
+  preview.innerHTML = renderSettingsPreview({configuration:config, applications:[change],
+    clusters:[], migrates_routing:config.routing_mode!==settingsSnapshot.editable_config.routing_mode});
   preview.scrollIntoView({block:"nearest"});
 }
 
@@ -252,26 +288,40 @@ function renderSettings(data) {
   settingsSnapshot = data;
   return title("Configuration","Manage application routing and the verified ServiceNow correspondence address using Excel.")+
     '<section class="panel pad"><h2>Excel configuration</h2><p class=sub>Active configuration: version '+show(data.revision)+'</p>'+
-    '<p>Use Applications for aliases, Application DLs, and L2 escalation. Set time zones and coverage DLs independently in Routing Clusters and Support Windows.</p>'+
+    '<p>Use Onshore Application and Offshore Application to map DLs, shift SMEs and application-specific SDMs. Set shared APAC, UK and US contacts on SDM Defaults. A mapped support shift uses its default SDM when the application has no SDM for that shift.</p>'+
     '<p>Use <strong>Upsert</strong> to add or update an entry and <strong>Delete</strong> to remove it. Preview changes before saving.</p>'+
-    '<a class="btn secondary" href="/api/v1/settings/workbook/template">Download blank template</a> ' +
-    '<a class="btn secondary" href="/api/v1/settings/workbook/template?prefill=true">Download current configuration</a>'+
+    '<a class="btn secondary" href="/api/v1/settings/workbook/template?layout=applications">Download blank template</a> ' +
+    '<a class="btn secondary" href="/api/v1/settings/workbook/template?layout=applications&amp;prefill=true">Download current mappings</a>'+
     '<form id=settings-upload class=toolbar data-revision="'+show(data.revision)+'">'+
     '<label>Completed Excel workbook<input type=file name=workbook accept=".xlsx" required></label>'+
     '<button class=btn>Preview changes</button></form>'+
-    '<div id=settings-preview aria-live=polite></div></section>'+renderEntries(data)+renderTemplateSetup(data);
+    '<div id=settings-preview aria-live=polite></div></section>'+
+    '<section class="panel pad"><details><summary><strong>SDM defaults</strong></summary>'+
+    table(["Support shift","Default SDM"],shifts.map(shift=>
+      tr([show(shift),show(shiftContacts({sdm_defaults:data.editable_config.sdm_defaults},shift,"sdm_defaults"))])))+
+    '</details></section>'+renderEntries(data)+
+    '<section class="panel pad"><details><summary><strong>Reference sheets</strong></summary>'+
+    (Object.entries(data.editable_config.routing_context).map(([name,rows])=>
+      '<p>'+show(name)+' · '+show(rows.length)+' rows</p>').join("")||'<p>No reference sheets uploaded.</p>')+
+    '</details></section><section class="panel pad"><details><summary><strong>ServiceNow and legacy configuration</strong></summary>'+
+    '<a href="/api/v1/settings/workbook/template?layout=legacy&amp;prefill=true">Download legacy configuration</a></details></section>'+
+    renderTemplateSetup(data);
 }
 function renderSettingsPreview(result) {
   const labels = {team:"Owning or weekday team",aliases:"Aliases",timezone:"Time zone",folder:"Outlook folder",
     app_dl:"Application DL",l2_escalation:"L2 escalation DL",weekday_dl:"Weekday DL",weekend_dl:"Weekend DL",
-    on_call_dl:"On-call DL",weekend:"Weekend team",on_call:"On-call team",windows:"Support windows"};
+    on_call_dl:"On-call DL",weekend:"Weekend team",on_call:"On-call team",windows:"Support windows",
+    coverage:"Onshore or offshore",shift_smes:"Shift SMEs",shift_sdms:"Shift SDMs",
+    routing_dls:"Application DLs",access_request_dls:"Access request DLs"};
   const buildRows = (items, values, label) => items.filter(entry=>entry.kind!=="Unchanged").flatMap(entry=>{
     const cells = [show(label),show(entry.name),badge(entry.kind,entry.kind==="Deleted"?"red":"")];
     if (entry.kind==="Deleted") return [tr([...cells,"Entry","Removed from new configuration"])];
     return entry.fields.map(field=>{
       const value = values[entry.name][field];
       const text = field==="windows"?value.map(w=>w.zone+" "+w.start+":00–"+w.end+":00 · "+w.team+
-        (w.dl?" · "+w.dl:"")).join("; "):field==="aliases"?value.join(", "):value;
+        (w.dl?" · "+w.dl:"")).join("; "):["shift_smes","shift_sdms"].includes(field)?
+          shiftList({[field]:value},field):
+          Array.isArray(value)?value.join("; "):value;
       return tr([...cells,show(labels[field]),show(text || "Cleared")]);
     });
   });
@@ -279,11 +329,20 @@ function renderSettingsPreview(result) {
     ...buildRows(result.clusters,result.configuration.routing_clusters??{},"Routing cluster")];
   if(result.servicenow_cc_changed) rows.push(tr(["ServiceNow","Correspondence",badge("Updated"),"Verified CC",
     show(result.configuration.servicenow_cc)]));
-  if(!rows.length && !result.migrates_routing) return '<p>No changes to save.</p>';
+  if(result.sdm_defaults_changed) {
+    const defaults = result.configuration.sdm_defaults;
+    for(const shift of shifts)
+      rows.push(tr(["SDM Defaults",shift,badge("Updated"),"Default SDM",
+        show(defaults[shift]?shiftContacts({sdm_defaults:defaults},shift,"sdm_defaults"):"Cleared")]));
+  }
+  const warnings = (result.warnings||[]).map(warning=>'<li>'+show(warning)+'</li>').join("");
+  const notices = (warnings?'<ul>'+warnings+'</ul>':"")+
+    (result.context_changed?'<p>Reference sheets will be saved with this configuration.</p>':"");
+  if(!rows.length && !result.migrates_routing && !result.context_changed) return notices+'<p>No changes to save.</p>';
   const migration = result.migrates_routing
-    ? '<p>The new version separates application settings from routing clusters. Confirm the relevant cluster on future analyses.</p>' : "";
+    ? '<p>Review the routing policy change before saving this version.</p>' : "";
   return '<h3>Review changes</h3><p class=sub>Only entries listed in the workbook are changed. Published analysis retains its original configuration version.</p>'+
-    migration+(rows.length?table(["Group","Entry","Change","Setting","New value"],rows):"")+
+    migration+notices+(rows.length?table(["Group","Entry","Change","Setting","New value"],rows):"")+
     '<form id=settings-save class=toolbar><button class=btn>Save new configuration version</button></form>';
 }
 async function uploadSettings(form, file) {
@@ -340,10 +399,60 @@ async function render() {
 }
 const reviewFields = ["request_type","disposition","priority","primary_application","dependent_applications","tickets",
     "impact","route","folder","record_type","recommendation","next_step"];
+const fieldLabel = field => {
+  const words = field.replaceAll("_"," ");
+  return words[0].toUpperCase()+words.slice(1);
+};
+
+function latestFieldReviews(entries) {
+  const fields = new Map();
+  for (const entry of entries) {
+    if (!fields.has(entry.field)) fields.set(entry.field,entry);
+  }
+  return fields;
+}
+
+function reviewOriginal(entry) {
+  const value = JSON.parse(entry.original_value);
+  if (entry.field==="route" && value) {
+    const to = value.to?.join("; ") || value.recommended_dl;
+    const cc = value.cc?.join("; ") || value.recommended_cc;
+    return [value.team, to&&"To: "+to, cc&&"CC: "+cc, value.basis].filter(Boolean).join("\n") || "Unknown";
+  }
+  if (entry.field==="tickets") return value?.map(ticket=>ticket.reference).join(", ") || "No ticket reference";
+  return Array.isArray(value) ? value.join(", ") || "None" : value;
+}
+
+function reviewCards(entries, savedId) {
+  return '<ul class=saved-review-list>'+entries.map(entry=>
+    '<li class=saved-review tabindex="-1" data-review-id="'+escape(entry.id)+'">'+
+    '<div class=saved-review-heading><strong>'+show(fieldLabel(entry.field))+'</strong>'+
+    badge(entry.verdict,entry.verdict==="Incorrect"?"red":entry.verdict==="Correct"?"":"warn")+
+    (entry.id===savedId?'<span class=saved-review-confirmation role=status>Just saved</span>':"")+'</div>'+
+    '<dl class=facts>'+fact("Original value",reviewOriginal(entry))+
+    (entry.corrected_value!==null?fact("Correction",entry.corrected_value):"")+
+    (entry.notes?fact("Notes",entry.notes):"")+'</dl>'+
+    '<p class=sub>Result v'+show(entry.result_revision)+' · '+show(entry.actor)+' · '+show(date(entry.created_at))+'</p></li>'
+  ).join("")+'</ul>';
+}
+
+function savedFieldReviews(data,message,issue,savedId) {
+  if (!data.feedback_available) return "";
+  const entries = data.feedback.filter(entry=>entry.message_id===message.message_id && entry.issue_id===issue.id);
+  const current = [...latestFieldReviews(entries.filter(entry=>entry.result_revision===message.revision)).values()];
+  const currentIds = new Set(current.map(entry=>entry.id));
+  const earlier = entries.filter(entry=>!currentIds.has(entry.id));
+  return '<section class=saved-field-reviews><h3>Reviewed fields'+
+    (current.length?' <span class=sub>'+current.length+' of '+reviewFields.length+'</span>':"")+'</h3>'+
+    (current.length?reviewCards(current,savedId):'<p class=sub>No field reviews saved for this result version.</p>')+
+    (earlier.length?'<details'+(earlier.some(entry=>entry.id===savedId)?' open':'')+
+      '><summary>Earlier reviews ('+earlier.length+')</summary>'+reviewCards(earlier,savedId)+'</details>':"")+'</section>';
+}
+
 function reviewForm(message, issue) {
   return '<form class=review-form data-message="'+escape(message.message_id)+'" data-revision="'+message.revision+
     '" data-issue="'+escape(issue.id)+'"><h3>Field validation</h3><div class=form-row><label>Field<select name=field>'+
-    reviewFields.map(f=>'<option value="'+f+'">'+f.replaceAll("_"," ")+"</option>").join("")+
+    reviewFields.map(f=>'<option value="'+f+'">'+fieldLabel(f)+"</option>").join("")+
     '</select></label><label>Verdict<select name=verdict>'+
     ["Correct","Partially Correct","Incorrect","Not Enough Evidence"].map(v=>"<option>"+v+"</option>").join("")+
     '</select></label></div><p><label>Corrected value<input name=corrected_value maxlength=600></label></p>'+
@@ -359,7 +468,7 @@ function associationForm(message, issue) {
     '<p><label>Reason<input name=reason required minlength=3 maxlength=300></label></p>'+
     '<button class=btn>Save grouping</button></form></details>';
 }
-function detailPanel(data, id) {
+function detailPanel(data, id, savedId) {
   const canReview = view === "work" || view === "review";
   const first = data.messages[0]?.issues[0];
   return '<div class=detail-head><div><div class=sub>'+show(id)+'</div><h2 id=detail-title>'+show(first?.title)+'</h2></div>'+
@@ -398,7 +507,8 @@ function detailPanel(data, id) {
           ...issue.missing_facts.map(f=>"Missing: "+f),...issue.dependencies.map(d=>d.reference+" · "+d.status+(d.blocking?" · Blocking":""))])+
         "<h3>Self-service guidance</h3><p>"+guidance+"</p><h3>Suggested communication</h3>"+
         (list([...issue.communication,...issue.clarification_questions])||"<p class=sub>No communication points suggested.</p>")+
-        (canReview ? associationForm(message,issue)+(data.feedback_available ? reviewForm(message,issue) :
+        (canReview ? associationForm(message,issue)+(data.feedback_available ?
+          reviewForm(message,issue)+savedFieldReviews(data,message,issue,savedId) :
           '<p class=sub>Review storage is unavailable. Try again later.</p>') : '')+'</article>';
     })).join("")+"</div>";
 }
@@ -406,11 +516,8 @@ function detailPanel(data, id) {
 function feedbackPanel(data, id) {
   const first = data.messages[0]?.issues[0];
   const sections = data.messages.flatMap(message => message.issues.map(issue => {
-    const reviews = new Map();
-    for (const entry of data.feedback) {
-      if (entry.message_id === message.message_id && entry.result_revision === message.revision &&
-          entry.issue_id === issue.id && !reviews.has(entry.field)) reviews.set(entry.field, entry);
-    }
+    const reviews = latestFieldReviews(data.feedback.filter(entry=>entry.message_id===message.message_id &&
+      entry.result_revision===message.revision && entry.issue_id===issue.id));
     return '<section class="panel pad"><h3>'+show(issue.title)+'</h3><p class=sub>'+
       show(message.subject,"Source details withheld")+' · '+show(date(message.received_at))+' · Result v'+show(message.revision)+'</p>'+
       table(["Field","Glean value","Validation","Correction","Notes"],reviewFields.map(field=>{
@@ -431,20 +538,24 @@ function feedbackPanel(data, id) {
       ]))))+"</section></div>";
 }
 
-async function openWork(id, live=false) {
-  if (live && dirty) {
-    versionChanged=true;
+async function openWork(id, live=false, savedId=null) {
+  if (live && dirty && !savedId) {
     const status=document.querySelector("#detail-status");
     if(status) status.textContent="A newer result is available. Finish this review to keep it tied to the version you saw.";
     return;
   }
   const call=++detailRequest;
-  if (!live) {activeWork=id;dirty=false;versionChanged=false;}
+  if (!live) {activeWork=id;dirty=false;}
   try {
     const data=await api("/work/"+encodeURIComponent(id));
     if (call!==detailRequest || activeWork!==id) return;
-    detailContent.innerHTML=view==="quality"?feedbackPanel(data,id):detailPanel(data,id);
+    detailContent.innerHTML=view==="quality"?feedbackPanel(data,id):detailPanel(data,id,savedId);
     if (!dialog.open) dialog.showModal();
+    if (savedId) {
+      const saved = detailContent.querySelector('[data-review-id="'+CSS.escape(savedId)+'"]');
+      saved?.focus({preventScroll:true});
+      saved?.scrollIntoView({block:"nearest"});
+    }
   } catch(error) {toast(error.message);}
 }
 
@@ -471,8 +582,12 @@ document.addEventListener("click", event=>{
   }).catch(error=>toast(error.message));
   if(button.dataset.signout!==undefined)api("/auth/logout","POST",{}).then(()=>location.reload()).catch(e=>toast(e.message));
 });
-dialog.addEventListener("close",()=>{activeWork=null;dirty=false;versionChanged=false;detailRequest++;});
+dialog.addEventListener("close",()=>{activeWork=null;dirty=false;detailRequest++;});
 document.addEventListener("change",event=>{
+  if(event.target.name==="coverage" && event.target.form?.matches(".entry-add")){
+    const apac=event.target.form.querySelector("[data-shift=APAC]");
+    apac.disabled=apac.hidden=event.target.value==="Offshore";
+  }
   const upload = event.target.closest("#settings-upload");
   if(upload){
     upload.settingsDraft = null;
@@ -516,13 +631,22 @@ document.addEventListener("submit",async event=>{
     }
     if(form.matches(".review-form")){
       const id=form.dataset.requestId ||= crypto.randomUUID();
+      const work = activeWork;
+      dirty=true;
       await api("/feedback","POST",{...values,id,message_id:form.dataset.message,
         issue_id:form.dataset.issue,revision:Number(form.dataset.revision),corrected_value:values.corrected_value||null});
-      dirty=false;
-      const status=versionChanged?"Review saved for the previous version. Latest result loaded.":"Review saved in Mail Buddy.";
-      versionChanged=false;await Promise.all([openWork(activeWork,true),render()]);toast(status);
+      if (activeWork===work && dialog.open) {
+        await openWork(work,true,id);
+        if (activeWork===work) dirty=false;
+      }
+      toast("Review saved in Mail Buddy.");
+      await render();
     }
-  } catch(error) {toast(error.message);if(form.matches(".review-form"))document.querySelector("#detail-status").textContent=error.message;}
+  } catch(error) {
+    toast(error.message);
+    const status=document.querySelector("#detail-status");
+    if(form.matches(".review-form") && status) status.textContent=error.message;
+  }
   finally {if(submitter)submitter.disabled=false;}
 });
 async function start(){

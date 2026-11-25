@@ -154,8 +154,16 @@ class Window(Strict):
         return self
 
 
+SupportShift = Literal["APAC", "UK", "US"]
+
+
+class ShiftContacts(Strict):
+    names: list[Text] = Field(default_factory=list, max_length=40)
+    emails: list[DLAddress] = Field(default_factory=list, max_length=40)
+
+
 class Application(Strict):
-    team: Text
+    team: Text | None = None
     aliases: list[Text] = Field(default_factory=list, max_length=30)
     l2_escalation: DLAddress | None = None
     app_dl: DLAddress | None = None
@@ -167,6 +175,11 @@ class Application(Strict):
     on_call: Text | None = None
     weekend: Text | None = None
     windows: list[Window] = Field(default_factory=list, max_length=24)
+    coverage: Literal["Onshore", "Offshore"] | None = None
+    shift_smes: dict[SupportShift, ShiftContacts] = Field(default_factory=dict)
+    shift_sdms: dict[SupportShift, ShiftContacts] = Field(default_factory=dict)
+    routing_dls: list[DLAddress] = Field(default_factory=list, max_length=30)
+    access_request_dls: list[DLAddress] = Field(default_factory=list, max_length=30)
 
     @field_validator("timezone")
     @classmethod
@@ -181,6 +194,7 @@ class Application(Strict):
 class RoutingCluster(Application):
     """Shared support coverage, independent of the application catalogue."""
     timezone: Text
+    team: Text
 
 
 class Settings(Strict):
@@ -188,11 +202,20 @@ class Settings(Strict):
     apps: dict[Text, Application] = Field(max_length=500)
     routing_clusters: dict[Text, RoutingCluster] | None = Field(None, max_length=500)
     servicenow_cc: Annotated[str, Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=254)] | None = None
+    routing_mode: Literal["application", "scheduled"] = "scheduled"
+    sdm_defaults: dict[SupportShift, ShiftContacts] = Field(default_factory=dict)
+    routing_context: dict[Literal["Shift Timings", "All Email Lookups", "Context"], list[
+        Annotated[list[Annotated[str, Field(max_length=1500)]], Field(max_length=12)]
+    ]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def unique_names(self):
         names = {}
+        if any(len(rows) > 501 for rows in self.routing_context.values()):
+            raise ValueError("Routing reference sheets support up to 501 rows each")
         for name, app in self.apps.items():
+            if app.coverage == "Offshore" and ("APAC" in app.shift_smes or "APAC" in app.shift_sdms):
+                raise ValueError(f"Use the UK or US shift fields for offshore application {name}")
             for label in (name, *app.aliases):
                 key = label.casefold()
                 if key in names and names[key] != name:

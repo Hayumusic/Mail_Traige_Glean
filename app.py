@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import secrets
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -20,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from configuration_workbook import (APP_FIELDS, CLUSTER_FIELDS, LAYOUT_VERSION, MAX_UPLOAD, XLSX,
+from configuration_workbook import (APP_FIELDS, CLUSTER_FIELDS, LAYOUT_VERSION, MAX_UPLOAD, XLSX, export_application_configuration,
                                     export_configuration, normalize_template_headers,
                                     preview_configuration, template_layout, workbook_config)
 from contract import ReportFailure, Result, Review, Settings, TemplateSetup, WorkAssociation, trusted_link
@@ -201,12 +202,48 @@ def canonical_application(name, apps):
                  if key in {label.casefold() for label in (app, *cfg.get("aliases", []))}), name)
 
 
-def route_for(issue, apps, instant, clusters=None):
+def application_route(issue, application, route, sdm_defaults):
+    app = application or {}
+    distribution = app.get("routing_dls") or ([app["app_dl"]] if app.get("app_dl") else [])
+    if issue["request_type"] == "Access Request":
+        distribution = [*distribution, *(app.get("access_request_dls") or [])]
+    shifts = {shift: group for shift, group in (app.get("shift_smes") or {}).items()
+              if group["names"] or group["emails"]}
+    overrides = {shift: group for shift, group in (app.get("shift_sdms") or {}).items()
+                 if group["names"] or group["emails"]}
+    sdms = {}
+    for shift in ("APAC", "UK", "US"):
+        group = overrides.get(shift) or ((sdm_defaults or {}).get(shift) if shift in shifts else None)
+        if group and (group["names"] or group["emails"]):
+            sdms[shift] = {**group, "source": "Application" if shift in overrides else "Default"}
+    sme_emails = [email for group in shifts.values() for email in group["emails"]]
+    sdm_emails = [email for group in sdms.values() for email in group["emails"]]
+    to_by_email = {email.casefold(): email for email in (distribution or sme_emails)}
+    destinations = list(to_by_email.values())
+    cc_sources = (sme_emails if distribution else []) + sdm_emails
+    cc = list({email.casefold(): email for email in cc_sources if email.casefold() not in to_by_email}.values()) if destinations else []
+    if not distribution and not shifts:
+        basis = "Routing info not mapped"
+    elif not destinations:
+        basis = "SMEs mapped · email addresses missing"
+    else:
+        basis = "Application DL and mapped SMEs" if distribution and shifts else "Application DL" if distribution else "Mapped SMEs"
+    return {**route, "policy": "application", "mode": "Application routing", "basis": basis,
+            "coverage": app.get("coverage"), "team": app.get("team"), "shift_smes": shifts, "shift_sdms": sdms,
+            "application_dls": distribution, "to": destinations, "cc": cc,
+            "recommended_dl": destinations[0] if destinations else None,
+            "app_dl": distribution[0] if distribution else None,
+            "l2_escalation": app.get("l2_escalation")}
+
+
+def route_for(issue, apps, instant, clusters=None, routing_mode="scheduled", sdm_defaults=None):
     application = apps.get(canonical_application(issue["primary_application"], apps))
     route = {"team": None, "basis": "Human routing review", "support_window": None,
              "mode": None, "recommended_dl": None, "app_dl": None, "weekday_dl": None,
              "weekend_dl": None, "on_call_dl": None, "matched_window_dl": None, "recommended_cc": None,
              "cluster": None, "l2_escalation": None}
+    if routing_mode == "application":
+        return application_route(issue, application, route, sdm_defaults)
     if not application:
         return route
     route.update(app_dl=application.get("app_dl"), l2_escalation=application.get("l2_escalation"))
@@ -261,7 +298,8 @@ def apply_routing(conn, value, cache):
     config = load_routing(conn, value["run"]["configuration_revision"], cache)
     instant = datetime.fromisoformat(value["received_at"])
     for issue in value["issues"]:
-        issue["route"] = route_for(issue, config["apps"], instant, config.get("routing_clusters"))
+        issue["route"] = route_for(issue, config["apps"], instant, config.get("routing_clusters"),
+                                   config.get("routing_mode"), config.get("sdm_defaults"))
     return value
 
 
@@ -289,7 +327,8 @@ def project(result, config):
                         or assessment["disposition"] != "Existing"):
             raise HTTPException(422, "Existing correspondence requires approved thread markers and email-only ticket evidence")
         assessment["primary_application"] = canonical_application(assessment["primary_application"], config["apps"])
-        assessment["route"] = route_for(assessment, config["apps"], result.received_at, config.get("routing_clusters"))
+        assessment["route"] = route_for(assessment, config["apps"], result.received_at, config.get("routing_clusters"),
+                                        config.get("routing_mode"), config.get("sdm_defaults"))
         application = config["apps"].get(assessment["primary_application"]) or {}
         assessment["folder"] = application.get("folder") if matched and len(assessment["application_candidates"]) <= 1 else None
         assessment["folder_status"] = ("Verified mapping" if assessment["folder"] else "Folder recommendation needs confirmation") if matched else "Not applicable"
@@ -303,7 +342,8 @@ def project(result, config):
         if assessment["disposition"] == "Uncertain":
             reasons.append("Confirm the association before merging this work.")
         if not matched and not assessment["route"]["recommended_dl"]:
-            reasons.append("Confirm the application or support DL.")
+            reasons.append(assessment["route"]["basis"] + "." if config.get("routing_mode") == "application"
+                           else "Confirm the application or support DL.")
         if not assessment["priority"] and not matched:
             reasons.append("Priority needs review.")
         if assessment["record_type"] == "Catalog Request" and not assessment["catalog_item"]:
@@ -396,9 +436,12 @@ def glean_configuration():
     published = workbook_config(config["value"])
     return {"schema_version": "1", "configuration_revision": config["revision"],
             "mailbox": "app.services@umusic.com",
-            "applications": {name: {"aliases": app.get("aliases", [])} for name, app in published["apps"].items()},
+            "applications": {name: {"aliases": app.get("aliases", []), **(
+                {"coverage": app.get("coverage")} if published.get("routing_mode") == "application" else {})}
+                for name, app in published["apps"].items()},
+            "routing_mode": published.get("routing_mode", "scheduled"),
             "routing_clusters": {key: {"timezone": cluster["timezone"]} for key, cluster in published["routing_clusters"].items()}
-                if config["value"].get("routing_clusters") is not None else {},
+                if published.get("routing_mode") != "application" and config["value"].get("routing_clusters") is not None else {},
             "verified_servicenow_cc": published["servicenow_cc"]}
 
 
@@ -679,16 +722,22 @@ def get_settings(principal=Depends(viewer)):
         saved = settings(conn)
     editable = workbook_config(saved["value"])
     return {**saved, "template_layout": template_layout(saved["value"]),
-            "editable_config": {key: editable[key] for key in ("apps", "routing_clusters", "servicenow_cc")}}
+            "editable_config": {**{key: editable[key] for key in ("apps", "routing_clusters", "servicenow_cc")},
+                                "routing_mode": saved["value"].get("routing_mode", "scheduled"),
+                                "routing_context": saved["value"].get("routing_context", {}),
+                                "sdm_defaults": saved["value"].get("sdm_defaults", {})}}
 
 
 @app.get("/api/v1/settings/workbook/template")
-def configuration_template(prefill: bool = False, principal=Depends(viewer)):
+def configuration_template(prefill: bool = False, layout: Literal["applications", "legacy"] | None = None,
+                           principal=Depends(viewer)):
     require_roles(principal, "admin")
     with db() as conn:
         config = settings(conn)["value"]
     filename = "Mail-Buddy-Current-Configuration.xlsx" if prefill else "Mail-Buddy-Configuration.xlsx"
-    contents = export_configuration(ROOT / "templates/mail-buddy-configuration.xlsx", config, prefill)
+    use_applications = layout == "applications" or (layout is None and config.get("routing_mode") == "application")
+    contents = (export_application_configuration(config, prefill) if use_applications else
+                export_configuration(ROOT / "templates/mail-buddy-configuration.xlsx", config, prefill))
     return Response(contents, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
@@ -766,6 +815,9 @@ def set_settings(value: Settings, request: Request, principal=Depends(viewer)):
         current_settings = settings(conn)
         if current_settings["revision"] != value.expected_revision:
             raise HTTPException(409, "Settings changed. Reload and try again")
+        for key in ("routing_mode", "routing_context", "sdm_defaults"):
+            if key not in value.model_fields_set and key in current_settings["value"]:
+                new_value[key] = current_settings["value"][key]
         for key in ("template_headers", "template_layout_version"):
             if key in current_settings["value"]:
                 new_value[key] = current_settings["value"][key]
